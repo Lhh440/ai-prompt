@@ -1,5 +1,5 @@
 import React from 'react';
-import { Clipboard, RefreshCw } from 'lucide-react';
+import { AlertCircle, Clipboard, RefreshCw } from 'lucide-react';
 import type { TemplateVariable } from '../types/prompt';
 
 interface VariableFormProps {
@@ -34,9 +34,9 @@ export const VariableForm: React.FC<VariableFormProps> = ({
           const current = values.clipboard !== undefined ? values.clipboard : clipboardText;
           return (
             <div key={v.name} className="space-y-1.5">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <label className="flex items-center gap-1.5 text-xs font-medium text-indigo-300">
-                  <Clipboard className="h-3.5 w-3.5" />
+                  <Clipboard className="h-3.5 w-3.5 shrink-0" />
                   <span>{`{{clipboard}}`}</span>
                   <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] text-indigo-300">
                     自动读取剪贴板
@@ -45,7 +45,7 @@ export const VariableForm: React.FC<VariableFormProps> = ({
                 <button
                   type="button"
                   onClick={onRefreshClipboard}
-                  className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200"
                 >
                   <RefreshCw className="h-3 w-3" />
                   重新读取
@@ -92,18 +92,30 @@ export const VariableForm: React.FC<VariableFormProps> = ({
           );
         }
 
+        const hasExplicit = Object.prototype.hasOwnProperty.call(values, v.name);
+        const currentValue = hasExplicit ? values[v.name] : (v.defaultValue ?? '');
+        const isEmptyRequired = !currentValue.trim() && v.defaultValue === undefined;
+
         if (v.kind === 'multiline') {
           return (
             <div key={v.name} className="space-y-1.5">
-              <label className="block text-xs font-medium text-zinc-300">
-                {v.name}
-              </label>
+              <div className="flex items-center justify-between">
+                <label className="block text-xs font-medium text-zinc-300">{v.name}</label>
+                {isEmptyRequired && (
+                  <span className="inline-flex items-center gap-1 text-[10px] text-amber-400">
+                    <AlertCircle className="h-3 w-3" />
+                    待填写
+                  </span>
+                )}
+              </div>
               <textarea
                 rows={compact ? 2 : 4}
-                value={values[v.name] ?? ''}
+                value={currentValue}
                 onChange={(e) => onChange(v.name, e.target.value)}
                 placeholder={`请输入 ${v.name}...`}
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950/90 px-3 py-2 text-xs text-zinc-200 placeholder:text-zinc-600 focus:border-indigo-500/70 focus:outline-none"
+                className={`w-full rounded-lg border bg-zinc-950/90 px-3 py-2 text-xs text-zinc-200 placeholder:text-zinc-600 focus:border-indigo-500/70 focus:outline-none ${
+                  isEmptyRequired ? 'border-amber-500/40' : 'border-zinc-800'
+                }`}
               />
             </div>
           );
@@ -111,15 +123,23 @@ export const VariableForm: React.FC<VariableFormProps> = ({
 
         return (
           <div key={v.name} className="space-y-1.5">
-            <label className="block text-xs font-medium text-zinc-300">
-              {v.name}
-            </label>
+            <div className="flex items-center justify-between">
+              <label className="block text-xs font-medium text-zinc-300">{v.name}</label>
+              {isEmptyRequired && (
+                <span className="inline-flex items-center gap-1 text-[10px] text-amber-400">
+                  <AlertCircle className="h-3 w-3" />
+                  待填写
+                </span>
+              )}
+            </div>
             <input
               type="text"
-              value={values[v.name] ?? v.defaultValue ?? ''}
+              value={currentValue}
               onChange={(e) => onChange(v.name, e.target.value)}
-              placeholder={v.defaultValue ? `默认：${v.defaultValue}` : `请输入 ${v.name}...`}
-              className="w-full rounded-lg border border-zinc-800 bg-zinc-950/90 px-3 py-1.5 text-xs text-zinc-200 placeholder:text-zinc-600 focus:border-indigo-500/70 focus:outline-none"
+              placeholder={v.defaultValue ? `默认：${v.defaultValue}（清空可置空）` : `请输入 ${v.name}...`}
+              className={`w-full rounded-lg border bg-zinc-950/90 px-3 py-1.5 text-xs text-zinc-200 placeholder:text-zinc-600 focus:border-indigo-500/70 focus:outline-none ${
+                isEmptyRequired ? 'border-amber-500/40' : 'border-zinc-800'
+              }`}
             />
           </div>
         );

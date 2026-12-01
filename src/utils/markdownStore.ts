@@ -1,4 +1,4 @@
-import type { AppSettings, GitSyncConfig, PromptItem } from '../types/prompt';
+import type { AppSettings, GitSyncConfig, PromptItem, PromptVersion } from '../types/prompt';
 import { DEFAULT_PROMPTS } from '../data/defaultPrompts';
 
 const STORAGE_KEY = 'ai-prompt.prompts.v1';
@@ -7,7 +7,7 @@ const SETTINGS_KEY = 'ai-prompt.settings.v1';
 
 /**
  * Serializes a PromptItem into a clean Markdown file with YAML frontmatter,
- * making every prompt human-readable and Git-diff friendly.
+ * preserving versions as compact JSON so round-trips remain lossless.
  */
 export function serializePromptMarkdown(prompt: PromptItem): string {
   const tagsYaml = prompt.tags.map((t) => `"${escapeYaml(t)}"`).join(', ');
@@ -20,8 +20,9 @@ export function serializePromptMarkdown(prompt: PromptItem): string {
     `tags: [${tagsYaml}]`,
     `pinned: ${prompt.isPinned}`,
     `usageCount: ${prompt.usageCount}`,
-    `createdAt: "${prompt.createdAt}"`,
-    `updatedAt: "${prompt.updatedAt}"`,
+    `createdAt: "${escapeYaml(prompt.createdAt)}"`,
+    `updatedAt: "${escapeYaml(prompt.updatedAt)}"`,
+    `versions_json: ${JSON.stringify(prompt.versions ?? [])}`,
     '---',
     '',
     prompt.content.trimEnd(),
@@ -31,7 +32,10 @@ export function serializePromptMarkdown(prompt: PromptItem): string {
 }
 
 function escapeYaml(str: string): string {
-  return str.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  return str
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\r?\n/g, '\\n');
 }
 
 function unquoteYaml(str: string): string {
@@ -40,19 +44,64 @@ function unquoteYaml(str: string): string {
     (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
     (trimmed.startsWith("'") && trimmed.endsWith("'"))
   ) {
-    return trimmed.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+    return trimmed
+      .slice(1, -1)
+      .replace(/\\n/g, '\n')
+      .replace(/\\"/g, '"')
+      .replace(/\\\\/g, '\\');
   }
   return trimmed;
 }
 
 /**
- * Parses a Markdown file with optional YAML frontmatter into a PromptItem.
+ * Splits a YAML inline array string like `"a, b", "c"` respecting quotes and escapes.
+ */
+function splitYamlInlineArray(inner: string): string[] {
+  const items: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  let escaping = false;
+
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (escaping) {
+      current += ch;
+      escaping = false;
+      continue;
+    }
+    if (ch === '\\') {
+      current += ch;
+      escaping = true;
+      continue;
+    }
+    if ((ch === '"' || ch === "'") && (!quote || quote === ch)) {
+      quote = quote ? null : ch;
+      current += ch;
+      continue;
+    }
+    if (ch === ',' && !quote) {
+      const val = unquoteYaml(current);
+      if (val) items.push(val);
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+
+  const tail = unquoteYaml(current);
+  if (tail) items.push(tail);
+  return items;
+}
+
+/**
+ * Parses a Markdown file with optional YAML frontmatter (supporting inline and multi-line tags).
  */
 export function parsePromptMarkdown(rawMd: string, fallbackTitle = '未命名 Prompt'): PromptItem {
   const now = new Date().toISOString();
   const normalized = rawMd.replace(/\r\n/g, '\n');
 
-  let meta: Record<string, string> = {};
+  const meta: Record<string, string> = {};
+  const listTags: string[] = [];
   let body = normalized;
 
   if (normalized.startsWith('---\n')) {
@@ -60,28 +109,51 @@ export function parsePromptMarkdown(rawMd: string, fallbackTitle = '未命名 Pr
     if (endIdx !== -1) {
       const fmBlock = normalized.slice(4, endIdx);
       body = normalized.slice(endIdx + 5).trim();
+      let currentKey = '';
+
       for (const line of fmBlock.split('\n')) {
+        if (/^\s*-\s+/.test(line) && currentKey === 'tags') {
+          const item = unquoteYaml(line.replace(/^\s*-\s+/, ''));
+          if (item) listTags.push(item);
+          continue;
+        }
         const colon = line.indexOf(':');
         if (colon > 0) {
-          const key = line.slice(0, colon).trim();
-          const val = line.slice(colon + 1).trim();
-          meta[key] = val;
+          currentKey = line.slice(0, colon).trim();
+          meta[currentKey] = line.slice(colon + 1).trim();
         }
       }
     }
   }
 
-  let tags: string[] = [];
-  if (meta.tags) {
+  let tags: string[] = listTags;
+  if (meta.tags && meta.tags.startsWith('[')) {
     const inner = meta.tags.replace(/^\[/, '').replace(/\]$/, '');
-    tags = inner
-      .split(',')
-      .map((s) => unquoteYaml(s))
-      .filter(Boolean);
+    tags = splitYamlInlineArray(inner);
   }
 
   const content = body.trim();
   const id = meta.id ? unquoteYaml(meta.id) : crypto.randomUUID();
+  const updatedAt = meta.updatedAt ? unquoteYaml(meta.updatedAt) : now;
+
+  let versions: PromptVersion[] = [
+    {
+      id: crypto.randomUUID(),
+      timestamp: updatedAt,
+      content,
+      note: '导入初始版本',
+    },
+  ];
+  if (meta.versions_json) {
+    try {
+      const parsed = JSON.parse(meta.versions_json) as PromptVersion[];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        versions = parsed;
+      }
+    } catch {
+      // keep fallback version
+    }
+  }
 
   return {
     id,
@@ -93,34 +165,32 @@ export function parsePromptMarkdown(rawMd: string, fallbackTitle = '未命名 Pr
     isPinned: meta.pinned === 'true',
     usageCount: Number(meta.usageCount) || 0,
     createdAt: meta.createdAt ? unquoteYaml(meta.createdAt) : now,
-    updatedAt: meta.updatedAt ? unquoteYaml(meta.updatedAt) : now,
-    versions: [
-      {
-        id: crypto.randomUUID(),
-        timestamp: meta.updatedAt ? unquoteYaml(meta.updatedAt) : now,
-        content,
-        note: '导入初始版本',
-      },
-    ],
+    updatedAt,
+    versions,
   };
 }
 
 export function loadPrompts(): PromptItem[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
+    if (raw === null) {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(DEFAULT_PROMPTS));
       return DEFAULT_PROMPTS;
     }
     const parsed = JSON.parse(raw) as PromptItem[];
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : DEFAULT_PROMPTS;
+    return Array.isArray(parsed) ? parsed : DEFAULT_PROMPTS;
   } catch {
     return DEFAULT_PROMPTS;
   }
 }
 
-export function savePrompts(prompts: PromptItem[]): void {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(prompts));
+export function savePrompts(prompts: PromptItem[]): boolean {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(prompts));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function loadGitConfig(): GitSyncConfig {
@@ -167,10 +237,16 @@ export function saveAppSettings(settings: AppSettings): void {
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
 }
 
-export function slugifyFilename(title: string): string {
+export function slugifyFilename(title: string, id?: string): string {
   const cleaned = title
     .trim()
     .replace(/[\\/:*?"<>|]/g, '-')
-    .replace(/\s+/g, '-');
-  return `${cleaned || 'prompt'}.md`;
+    .replace(/\s+/g, '-')
+    .replace(/\.+$/g, '');
+  const base = cleaned || 'prompt';
+  if (!id) {
+    return `${base}.md`;
+  }
+  const shortId = id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 6) || 'item';
+  return `${base}--${shortId}.md`;
 }

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Check, PackagePlus, Sparkles, X } from 'lucide-react';
 import type { PromptItem } from '../types/prompt';
 
@@ -53,6 +53,25 @@ const COMMUNITY_PACKS: CommunityPack[] = [
 
 目标代码：
 \`\`\`
+{{clipboard}}
+\`\`\``,
+      },
+      {
+        id: 'pack-sql-optimize',
+        title: 'SQL 性能诊断与索引优化',
+        description: '分析慢查询 SQL 与表结构，输出索引建议及改写方案',
+        category: '编程开发',
+        tags: ['SQL', '性能', 'clipboard'],
+        isPinned: false,
+        content: `请作为资深 **{{db:MySQL 8|PostgreSQL|SQLite}}** 数据库工程师，诊断下面这条慢查询并给出索引和 SQL 改写建议。
+
+请重点输出：
+1. 当前写法的全表扫描 / 索引失效风险点
+2. 推荐的联合索引设计（附 \`CREATE INDEX\` 语句）
+3. 优化后的等价 SQL
+
+待诊断 SQL / 表结构：
+\`\`\`sql
 {{clipboard}}
 \`\`\``,
       },
@@ -114,6 +133,18 @@ export const CommunityPacksModal: React.FC<CommunityPacksModalProps> = ({
   onClose,
   onImportPack,
 }) => {
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const handleImport = (pack: CommunityPack) => {

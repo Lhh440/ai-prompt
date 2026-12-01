@@ -10,9 +10,10 @@ import {
 } from './utils/markdownStore';
 import {
   loadPromptsFromVault,
+  notifyPromptsChanged,
   savePromptsToVaultSilent,
+  subscribePromptsChanged,
   subscribeSpotlightOpened,
-  updateGlobalShortcut,
 } from './utils/tauriBridge';
 import { Workbench } from './components/Workbench';
 import { SpotlightModal } from './components/SpotlightModal';
@@ -35,33 +36,48 @@ export function App() {
   const [sponsorOpen, setSponsorOpen] = useState(false);
   const [gitSyncOpen, setGitSyncOpen] = useState(false);
 
-  // On Tauri startup, restore custom shortcut and optionally load prompts from local Vault
+  // On startup in Tauri with autoSyncVault enabled, load prompts from local Vault
   useEffect(() => {
-    if (!isSpotlightMode && settings.globalShortcut && settings.globalShortcut !== 'Alt+Space') {
-      updateGlobalShortcut(settings.globalShortcut);
-    }
-    if (settings.autoSyncVault) {
+    if (!isSpotlightMode && settings.autoSyncVault) {
       loadPromptsFromVault(gitConfig.vaultPath).then((vaultPrompts) => {
         if (vaultPrompts && vaultPrompts.length > 0) {
           setPrompts(vaultPrompts);
           savePrompts(vaultPrompts);
+          notifyPromptsChanged();
         }
       });
     }
   }, []);
 
-  // Keep Spotlight standalone window synced with main window changes
+  // Cross-window synchronization (browser storage event + Tauri events)
   useEffect(() => {
-    if (!isSpotlightMode) return;
-    return subscribeSpotlightOpened(() => {
-      setPrompts(loadPrompts());
-    });
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === 'ai-prompt.prompts.v1') {
+        setPrompts(loadPrompts());
+      } else if (e.key === 'ai-prompt.settings.v1') {
+        setSettings(loadAppSettings());
+      } else if (e.key === 'ai-prompt.git-config.v1') {
+        setGitConfig(loadGitConfig());
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    const unlistenPrompts = subscribePromptsChanged(() => setPrompts(loadPrompts()));
+    const unlistenSpotlight = isSpotlightMode
+      ? subscribeSpotlightOpened(() => setPrompts(loadPrompts()))
+      : () => {};
+
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      unlistenPrompts();
+      unlistenSpotlight();
+    };
   }, [isSpotlightMode]);
 
   const handleUpdatePrompts = useCallback(
     (next: PromptItem[]) => {
       setPrompts(next);
       savePrompts(next);
+      notifyPromptsChanged();
       if (settings.autoSyncVault) {
         savePromptsToVaultSilent(next, gitConfig.vaultPath);
       }
@@ -85,6 +101,7 @@ export function App() {
         p.id === id ? { ...p, usageCount: p.usageCount + 1 } : p,
       );
       savePrompts(next);
+      notifyPromptsChanged();
       return next;
     });
   }, []);
@@ -118,6 +135,7 @@ export function App() {
       <Workbench
         prompts={prompts}
         gitConfig={gitConfig}
+        globalShortcut={settings.globalShortcut}
         onUpdatePrompts={handleUpdatePrompts}
         onOpenSpotlight={() => setSpotlightOpen(true)}
         onOpenCommunityPacks={() => setPacksOpen(true)}

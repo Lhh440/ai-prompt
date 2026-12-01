@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Coffee, ExternalLink, Heart, ShieldCheck, Sparkles, Star, X } from 'lucide-react';
 
 interface SponsorModalProps {
@@ -8,6 +8,18 @@ interface SponsorModalProps {
 
 export const SponsorModal: React.FC<SponsorModalProps> = ({ open, onClose }) => {
   const [imgMissing, setImgMissing] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -93,11 +105,17 @@ export const SponsorModal: React.FC<SponsorModalProps> = ({ open, onClose }) => 
         </div>
 
         <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-950/60 px-3.5 py-2.5">
-          <div className="flex items-center gap-2 text-xs text-zinc-300">
+          <a
+            href="https://github.com/Lhh440/ai-prompt"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-2 text-xs text-zinc-300 transition hover:text-indigo-300"
+          >
             <Star className="h-4 w-4 text-amber-400" />
             <span>欢迎来 GitHub 提 Issue / PR 或点 Star</span>
-          </div>
-          <span className="inline-flex items-center gap-1 rounded-md bg-zinc-800 px-2 py-1 text-[11px] font-medium text-amber-300">
+            <ExternalLink className="h-3 w-3 opacity-70" />
+          </a>
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-zinc-800 px-2 py-1 text-[11px] font-medium text-amber-300">
             <Sparkles className="h-3 w-3" />
             MIT Open Source
           </span>

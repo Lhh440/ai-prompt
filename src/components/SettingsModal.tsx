@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Check, Keyboard, Settings, X } from 'lucide-react';
 import type { AppSettings, GitSyncConfig } from '../types/prompt';
 import { updateGlobalShortcut } from '../utils/tauriBridge';
@@ -27,15 +27,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [vaultPath, setVaultPath] = useState(gitConfig.vaultPath);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
 
+  useEffect(() => {
+    if (!open) return;
+    setShortcut(settings.globalShortcut);
+    setAutoSyncVault(settings.autoSyncVault);
+    setVaultPath(gitConfig.vaultPath);
+    setStatus(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, settings, gitConfig, onClose]);
+
   if (!open) return null;
 
   const handleSave = async () => {
     const trimmed = shortcut.trim() || 'Alt+Space';
     const res = await updateGlobalShortcut(trimmed);
-    onSaveSettings({
-      globalShortcut: trimmed,
-      autoSyncVault,
-    });
+    if (res.ok) {
+      onSaveSettings({
+        globalShortcut: trimmed,
+        autoSyncVault,
+      });
+    }
     onSaveGitConfig({
       ...gitConfig,
       vaultPath: vaultPath.trim() || gitConfig.vaultPath,

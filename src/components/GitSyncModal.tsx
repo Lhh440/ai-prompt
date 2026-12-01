@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Check, Download, FolderGit2, FolderOutput, RefreshCw, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { AlertCircle, Check, Download, FolderGit2, FolderOutput, RefreshCw, X } from 'lucide-react';
 import type { GitSyncConfig, PromptItem } from '../types/prompt';
 import { serializePromptMarkdown, slugifyFilename } from '../utils/markdownStore';
 import { isTauriRuntime, syncPromptsToVault } from '../utils/tauriBridge';
@@ -20,23 +20,40 @@ export const GitSyncModal: React.FC<GitSyncModalProps> = ({
   onSaveConfig,
 }) => {
   const [draft, setDraft] = useState<GitSyncConfig>(config);
-  const [statusMsg, setStatusMsg] = useState<string>('');
+  const [previewId, setPreviewId] = useState<string>(prompts[0]?.id ?? '');
+  const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
   const [syncing, setSyncing] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setDraft(config);
+    setStatus(null);
+    setPreviewId((prev) => (prompts.some((p) => p.id === prev) ? prev : (prompts[0]?.id ?? '')));
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, config, prompts, onClose]);
 
   if (!open) return null;
 
-  const sampleMarkdown = prompts[0] ? serializePromptMarkdown(prompts[0]) : '';
+  const previewPrompt = prompts.find((p) => p.id === previewId) ?? prompts[0];
+  const sampleMarkdown = previewPrompt ? serializePromptMarkdown(previewPrompt) : '';
 
   const handleSync = async () => {
     setSyncing(true);
-    setStatusMsg('');
+    setStatus(null);
     const updated: GitSyncConfig = {
       ...draft,
       lastSyncedAt: new Date().toISOString(),
     };
     onSaveConfig(updated);
     const res = await syncPromptsToVault(prompts, updated);
-    setStatusMsg(res.message);
+    setStatus({ ok: res.ok, msg: res.message });
     setSyncing(false);
   };
 
@@ -49,19 +66,21 @@ export const GitSyncModal: React.FC<GitSyncModalProps> = ({
       if (picker) {
         const dirHandle = await picker();
         for (const p of prompts) {
-          const filename = slugifyFilename(p.title);
+          const filename = slugifyFilename(p.title, p.id);
           const fileHandle = await dirHandle.getFileHandle(filename, { create: true });
           const writable = await fileHandle.createWritable();
           await writable.write(serializePromptMarkdown(p));
           await writable.close();
         }
-        setStatusMsg(`已将 ${prompts.length} 个 .md 文件写入所选本地目录！可直接 git add / commit / push。`);
+        setStatus({
+          ok: true,
+          msg: `已将 ${prompts.length} 个 .md 文件写入所选本地目录！可直接 git add / commit / push。`,
+        });
         return;
       }
 
-      // Fallback: download JSON bundle or first markdown
       const bundle = prompts
-        .map((p) => `===== ${slugifyFilename(p.title)} =====\n${serializePromptMarkdown(p)}`)
+        .map((p) => `===== ${slugifyFilename(p.title, p.id)} =====\n${serializePromptMarkdown(p)}`)
         .join('\n');
       const blob = new Blob([bundle], { type: 'text/markdown;charset=utf-8' });
       const url = URL.createObjectURL(blob);
@@ -70,10 +89,10 @@ export const GitSyncModal: React.FC<GitSyncModalProps> = ({
       a.download = 'ai-prompts-bundle.md';
       a.click();
       URL.revokeObjectURL(url);
-      setStatusMsg(`已打包导出 ${prompts.length} 条 Prompt！`);
+      setStatus({ ok: true, msg: `已打包导出 ${prompts.length} 条 Prompt！` });
     } catch (err) {
       if ((err as Error).name !== 'AbortError') {
-        setStatusMsg(`导出失败：${String(err)}`);
+        setStatus({ ok: false, msg: `导出失败：${String(err)}` });
       }
     }
   };
@@ -162,25 +181,48 @@ export const GitSyncModal: React.FC<GitSyncModalProps> = ({
               当前共 <span className="font-semibold text-zinc-200">{prompts.length}</span> 条
               Prompt。
               {isTauriRuntime()
-                ? '运行在 Tauri 原生模式，点击“立即同步”将自动写入本地目录并执行 Git 提交。'
+                ? '运行在 Tauri 原生模式，点击“保存配置并同步”将自动写入本地目录并执行 Git 提交。'
                 : '当前为浏览器预览模式，可点击“写入本地文件夹 (.md)”直接授权导出到任意 Git 仓库目录。'}
             </div>
           </div>
 
           <div className="flex flex-col">
-            <span className="mb-1 text-xs font-medium text-zinc-300">
-              Markdown 存储格式预览（{prompts[0] ? slugifyFilename(prompts[0].title) : 'prompt.md'}）
-            </span>
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-zinc-300">Markdown 格式预览</span>
+              {prompts.length > 0 && (
+                <select
+                  value={previewPrompt?.id ?? ''}
+                  onChange={(e) => setPreviewId(e.target.value)}
+                  className="max-w-48 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-[11px] text-zinc-300 focus:border-indigo-500 focus:outline-none"
+                >
+                  {prompts.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {slugifyFilename(p.title, p.id)}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
             <pre className="h-52 flex-1 overflow-auto rounded-xl border border-zinc-800 bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed text-zinc-300">
-              {sampleMarkdown}
+              {sampleMarkdown || '暂无 Prompt 可预览'}
             </pre>
           </div>
         </div>
 
-        {statusMsg && (
-          <div className="mt-4 flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
-            <Check className="h-4 w-4 shrink-0" />
-            <span>{statusMsg}</span>
+        {status && (
+          <div
+            className={`mt-4 flex items-center gap-2 rounded-lg border px-3 py-2 text-xs ${
+              status.ok
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+            }`}
+          >
+            {status.ok ? (
+              <Check className="h-4 w-4 shrink-0" />
+            ) : (
+              <AlertCircle className="h-4 w-4 shrink-0" />
+            )}
+            <span>{status.msg}</span>
           </div>
         )}
 

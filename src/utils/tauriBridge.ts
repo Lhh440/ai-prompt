@@ -49,10 +49,13 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   }
 }
 
-export async function pasteToActiveApp(text: string): Promise<'pasted' | 'copied' | 'failed'> {
+export async function pasteToActiveApp(
+  text: string,
+  hideMain = false,
+): Promise<'pasted' | 'copied' | 'failed'> {
   if (isTauriRuntime()) {
     try {
-      await invoke('paste_and_hide', { text });
+      await invoke('paste_and_hide', { text, hideMain });
       return 'pasted';
     } catch {
       const ok = await copyToClipboard(text);
@@ -77,6 +80,15 @@ export async function openMainWindow(): Promise<void> {
   if (!isTauriRuntime()) return;
   try {
     await invoke('show_main_window');
+  } catch {
+    // ignore
+  }
+}
+
+export async function notifyPromptsChanged(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke('notify_prompts_changed');
   } catch {
     // ignore
   }
@@ -121,7 +133,7 @@ export async function savePromptsToVaultSilent(
 ): Promise<void> {
   if (!isTauriRuntime() || !vaultPath.trim()) return;
   const files = prompts.map((p) => ({
-    filename: slugifyFilename(p.title),
+    filename: slugifyFilename(p.title, p.id),
     content: serializePromptMarkdown(p),
   }));
   try {
@@ -142,7 +154,7 @@ export async function syncPromptsToVault(
   config: GitSyncConfig,
 ): Promise<{ ok: boolean; message: string }> {
   const files = prompts.map((p) => ({
-    filename: slugifyFilename(p.title),
+    filename: slugifyFilename(p.title, p.id),
     content: serializePromptMarkdown(p),
   }));
 
@@ -167,13 +179,29 @@ export async function syncPromptsToVault(
   };
 }
 
-export function subscribeSpotlightOpened(handler: () => void): () => void {
+function subscribeTauriEvent(event: string, handler: () => void): () => void {
   if (!isTauriRuntime()) return () => {};
+  let disposed = false;
   let unlisten: (() => void) | undefined;
-  listen('spotlight://opened', handler).then((fn) => {
-    unlisten = fn;
+
+  listen(event, handler).then((fn) => {
+    if (disposed) {
+      fn();
+    } else {
+      unlisten = fn;
+    }
   });
+
   return () => {
+    disposed = true;
     if (unlisten) unlisten();
   };
+}
+
+export function subscribeSpotlightOpened(handler: () => void): () => void {
+  return subscribeTauriEvent('spotlight://opened', handler);
+}
+
+export function subscribePromptsChanged(handler: () => void): () => void {
+  return subscribeTauriEvent('prompts://changed', handler);
 }

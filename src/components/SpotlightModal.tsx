@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Check,
   Clipboard,
   Command,
@@ -10,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type { PromptItem } from '../types/prompt';
-import { parseVariables, renderTemplate } from '../utils/templateParser';
+import { getMissingVariables, parseVariables, renderTemplate } from '../utils/templateParser';
 import {
   hideSpotlightWindow,
   isTauriRuntime,
@@ -40,12 +41,19 @@ export const SpotlightModal: React.FC<SpotlightModalProps> = ({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [clipboardText, setClipboardText] = useState('');
   const [varValues, setVarValues] = useState<Record<string, string>>({});
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const itemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   const refreshClipboard = useCallback(async () => {
     const clip = await readClipboard();
     setClipboardText(clip);
+    setVarValues((prev) => {
+      if (!Object.prototype.hasOwnProperty.call(prev, 'clipboard')) return prev;
+      const next = { ...prev };
+      delete next.clipboard;
+      return next;
+    });
   }, []);
 
   useEffect(() => {
@@ -96,9 +104,24 @@ export const SpotlightModal: React.FC<SpotlightModalProps> = ({
 
   const activePrompt = filtered[selectedIndex] ?? null;
 
+  // Reset variable values whenever the selected prompt changes (mouse or keyboard)
+  useEffect(() => {
+    setVarValues({});
+    setFeedback(null);
+    if (activePrompt) {
+      itemRefs.current[activePrompt.id]?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [activePrompt?.id]);
+
   const variables = useMemo(
     () => (activePrompt ? parseVariables(activePrompt.content) : []),
     [activePrompt],
+  );
+
+  const missingVars = useMemo(
+    () =>
+      activePrompt ? getMissingVariables(activePrompt.content, varValues, clipboardText) : [],
+    [activePrompt, varValues, clipboardText],
   );
 
   const renderedOutput = useMemo(() => {
@@ -108,22 +131,36 @@ export const SpotlightModal: React.FC<SpotlightModalProps> = ({
 
   const handleClose = useCallback(async () => {
     if (standalone) {
-      await hideSpotlightWindow();
+      if (isTauriRuntime()) {
+        await hideSpotlightWindow();
+      } else {
+        window.location.assign('/');
+      }
     } else {
       onClose();
     }
   }, [standalone, onClose]);
 
+  const handleOpenMain = useCallback(async () => {
+    if (isTauriRuntime()) {
+      await openMainWindow();
+    } else {
+      window.location.assign('/');
+    }
+  }, []);
+
   const handleExecute = useCallback(async () => {
     if (!activePrompt) return;
-    const status = await pasteToActiveApp(renderedOutput);
+    const status = await pasteToActiveApp(renderedOutput, false);
+    if (status === 'failed') {
+      setFeedback({ ok: false, msg: '剪贴板写入受限，请手动复制预览' });
+      return;
+    }
     onUsePrompt(activePrompt.id);
     if (status === 'pasted') {
-      setFeedback('已直接粘贴到目标窗口');
-    } else if (status === 'copied') {
-      setFeedback('已填充变量并复制到剪贴板！');
+      setFeedback({ ok: true, msg: '已直接粘贴到目标窗口' });
     } else {
-      setFeedback('剪贴板写入受限，请手动复制右侧预览');
+      setFeedback({ ok: true, msg: '已填充变量并复制到剪贴板！' });
     }
     if (!standalone) {
       setTimeout(() => {
@@ -146,7 +183,10 @@ export const SpotlightModal: React.FC<SpotlightModalProps> = ({
         setSelectedIndex((prev) =>
           filtered.length ? (prev - 1 + filtered.length) % filtered.length : 0,
         );
-      } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey || document.activeElement === searchInputRef.current)) {
+      } else if (
+        e.key === 'Enter' &&
+        (e.ctrlKey || e.metaKey || document.activeElement === searchInputRef.current)
+      ) {
         e.preventDefault();
         handleExecute();
       }
@@ -175,13 +215,13 @@ export const SpotlightModal: React.FC<SpotlightModalProps> = ({
             setQuery(e.target.value);
             setSelectedIndex(0);
           }}
-          placeholder="搜索 Prompt 标题、标签或关键词...（↑↓ 切换，Enter 一键填充并复制/粘贴）"
+          placeholder="搜索 Prompt 标题、分类或标签...（↑↓ 切换，Enter 一键填充并复制/粘贴）"
           className="flex-1 bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
         />
         {clipboardText && (
           <span
             title={clipboardText}
-            className="hidden items-center gap-1 rounded-md border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 text-[11px] text-indigo-300 sm:inline-flex"
+            className="hidden shrink-0 items-center gap-1 rounded-md border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 text-[11px] text-indigo-300 sm:inline-flex"
           >
             <Clipboard className="h-3 w-3" />
             已捕获剪贴板 ({clipboardText.length} 字)
@@ -213,11 +253,11 @@ export const SpotlightModal: React.FC<SpotlightModalProps> = ({
                 return (
                   <button
                     key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedIndex(idx);
-                      setVarValues({});
+                    ref={(el) => {
+                      itemRefs.current[item.id] = el;
                     }}
+                    type="button"
+                    onClick={() => setSelectedIndex(idx)}
                     onDoubleClick={handleExecute}
                     className={`w-full rounded-xl px-3 py-2.5 text-left transition ${
                       active
@@ -248,9 +288,11 @@ export const SpotlightModal: React.FC<SpotlightModalProps> = ({
             <>
               <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
                 <div>
-                  <div className="flex items-center justify-between">
-                    <h4 className="text-sm font-semibold text-zinc-100">{activePrompt.title}</h4>
-                    <span className="text-[11px] text-zinc-500">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="truncate text-sm font-semibold text-zinc-100">
+                      {activePrompt.title}
+                    </h4>
+                    <span className="shrink-0 text-[11px] text-zinc-500">
                       已使用 {activePrompt.usageCount} 次
                     </span>
                   </div>
@@ -269,10 +311,18 @@ export const SpotlightModal: React.FC<SpotlightModalProps> = ({
                 />
 
                 <div className="space-y-1.5">
-                  <span className="block text-[11px] font-medium uppercase tracking-wider text-zinc-500">
-                    实时渲染成品预览
-                  </span>
-                  <pre className="max-h-44 overflow-y-auto whitespace-pre-wrap rounded-xl border border-zinc-800 bg-zinc-950 p-3 font-mono text-xs leading-relaxed text-zinc-200">
+                  <div className="flex items-center justify-between">
+                    <span className="block text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+                      实时渲染成品预览
+                    </span>
+                    {missingVars.length > 0 && (
+                      <span className="inline-flex items-center gap-1 text-[10px] text-amber-400">
+                        <AlertCircle className="h-3 w-3" />
+                        尚有 {missingVars.length} 个变量未填
+                      </span>
+                    )}
+                  </div>
+                  <pre className="max-h-44 overflow-y-auto whitespace-pre-wrap break-words rounded-xl border border-zinc-800 bg-zinc-950 p-3 font-mono text-xs leading-relaxed text-zinc-200">
                     {renderedOutput}
                   </pre>
                 </div>
@@ -287,7 +337,7 @@ export const SpotlightModal: React.FC<SpotlightModalProps> = ({
                   {standalone && (
                     <button
                       type="button"
-                      onClick={openMainWindow}
+                      onClick={handleOpenMain}
                       className="text-indigo-400 hover:underline"
                     >
                       打开完整工作台
@@ -297,9 +347,17 @@ export const SpotlightModal: React.FC<SpotlightModalProps> = ({
 
                 <div className="flex items-center gap-2">
                   {feedback && (
-                    <span className="inline-flex items-center gap-1 text-xs text-emerald-400">
-                      <Check className="h-3.5 w-3.5" />
-                      {feedback}
+                    <span
+                      className={`inline-flex items-center gap-1 text-xs ${
+                        feedback.ok ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
+                      {feedback.ok ? (
+                        <Check className="h-3.5 w-3.5" />
+                      ) : (
+                        <AlertCircle className="h-3.5 w-3.5" />
+                      )}
+                      {feedback.msg}
                     </span>
                   )}
                   <button

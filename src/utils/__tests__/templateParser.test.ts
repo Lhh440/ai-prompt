@@ -1,15 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { parseVariables, renderTemplate, tokenizeTemplate } from '../templateParser';
+import {
+  getMissingVariables,
+  parseVariables,
+  renderTemplate,
+  tokenizeTemplate,
+} from '../templateParser';
 
 describe('templateParser', () => {
   it('parses clipboard, select, multiline, default, and plain variables without duplicates', () => {
     const template = [
       'Lang: {{lang:TypeScript|Python|Go}}',
-      'Again: {{lang:TypeScript|Python|Go}}',
+      'Again: {{lang:Go|Rust}}',
       'Role: {{role=架构师}}',
       'Notes: {{notes:multiline}}',
       'Topic: {{topic}}',
-      'Clip: {{clipboard}}',
+      'Clip: {{clipboard:multiline}}',
     ].join('\n');
 
     const vars = parseVariables(template);
@@ -25,16 +30,22 @@ describe('templateParser', () => {
     expect(vars[4]).toMatchObject({ kind: 'clipboard' });
   });
 
-  it('renders template using provided values, defaults, and clipboard fallback', () => {
-    const template = 'Use {{lang:TS|Py}} as {{role=Dev}}:\n{{clipboard}}';
-    const rendered = renderTemplate(template, { lang: 'Py' }, 'console.log(1)');
-    expect(rendered).toBe('Use Py as Dev:\nconsole.log(1)');
+  it('renders template and allows clearing a default value with empty string', () => {
+    const template = '{{type:feat|fix}}({{scope=core}}): {{lang:TS|Py}} -> {{lang:Go|Rust}}\n{{clipboard}}';
+    const rendered = renderTemplate(
+      template,
+      { scope: '', lang: 'Py' },
+      'hello',
+    );
+    expect(rendered).toBe('feat(): Py -> Py\nhello');
   });
 
-  it('allows overriding clipboard value explicitly', () => {
-    const template = 'Input: {{clipboard}}';
-    const rendered = renderTemplate(template, { clipboard: 'custom text' }, 'ignored');
-    expect(rendered).toBe('Input: custom text');
+  it('detects missing required variables', () => {
+    const template = 'Task: {{requirement:multiline}} / {{lang:TS|Py}} / {{clipboard}}';
+    expect(getMissingVariables(template, {}, '')).toEqual(['requirement', 'clipboard']);
+    expect(
+      getMissingVariables(template, { requirement: 'build app' }, 'clip'),
+    ).toEqual([]);
   });
 
   it('tokenizes text and variable segments accurately', () => {
