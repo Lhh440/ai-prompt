@@ -57,7 +57,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: 'AI Prompt v__VERSION__'
-          releaseBody: 'Local-first AI Prompt & Context Workbench.'
-          releaseDraft: true
+          releaseBody: 'Local-first AI Prompt & Context Management Desktop Workbench.'
+          releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
